@@ -1,0 +1,16 @@
+# Binaries
+arduino-cli.exe
+*.exe
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+
+# Arduino
+build/
+libraries/
+*.hex
+*.elf

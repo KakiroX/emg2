@@ -215,7 +215,7 @@ class CommandDispatcher:
 # ============================================================================
 
 class LiveClassifier:
-    """Real-time EMG gesture classification engine."""
+    """Real-time EMG gesture classification engine for 3 channels."""
 
     def __init__(self, model, normalizer, gesture_names, config, channel_idx=0):
         self.model = model
@@ -228,7 +228,7 @@ class LiveClassifier:
         self.confidence_threshold = config.get("confidence_threshold", 0.65)
         self.debounce_ms = config.get("debounce_ms", 400)
 
-        # Ring buffer for EMG samples
+        # Ring buffer for EMG samples (stores [sig1, sig2, sig3] vectors)
         self.buffer = collections.deque(maxlen=self.window_size)
 
         # State
@@ -249,6 +249,7 @@ class LiveClassifier:
         if len(self.buffer) < self.window_size:
             return "rest", 0.0
 
+        # Buffer is list of [sig1, sig2, sig3], convert to 2D array (window_size, 3)
         window = np.array(self.buffer, dtype=np.float32)
         features = extract_features(window, sample_rate=150.0)
 
@@ -271,9 +272,6 @@ class LiveClassifier:
 
     def serial_reader(self, port_name: str):
         """Background thread: read serial data and classify."""
-        sig_col = self.channel_idx * 2
-        env_col = sig_col + 1
-
         try:
             ser = serial.Serial(port_name, BAUD_RATE, timeout=1)
             print(f"Connected to {port_name}")
@@ -290,13 +288,20 @@ class LiveClassifier:
                     if not line:
                         continue
                     parts = line.split(',')
+                    # Expecting format: Sig1,Env1,Sig2,Env2,Sig3,Env3
                     if len(parts) == 6:
                         try:
-                            sig = float(parts[sig_col])
-                            env = float(parts[env_col])
-                            self.buffer.append(sig)
-                            self.signal_buffer.append(sig)
-                            self.envelope_buffer.append(env)
+                            sig1 = float(parts[0])
+                            sig2 = float(parts[2])
+                            sig3 = float(parts[4])
+                            
+                            # For plotting, just plot channel 1 or average
+                            env1 = float(parts[1])
+                            self.signal_buffer.append(sig1)
+                            self.envelope_buffer.append(env1)
+                            
+                            # Store the 3 channels in the classification buffer
+                            self.buffer.append([sig1, sig2, sig3])
                         except (ValueError, IndexError):
                             pass
 

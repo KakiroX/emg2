@@ -4,15 +4,11 @@ train_gesture_model.py
 Train the EMG gesture classifier on the 3DC dataset.
 
 The 3DC dataset has 22 participants, 10 EMG channels, 11 gesture classes.
-Since our hardware has only 1 channel (wrist bracelet), we:
-  1. Find the best single channel via cross-validation
-  2. Extract 22 time+frequency features per window
-  3. Build temporal sequences of consecutive windows
-  4. Train a 1D-CNN with residual blocks
+We use 3 channels (electrodes) and train on 3 gestures: Rest, Fist (Undo), and Pinch Grip (Draw).
 
 Usage:
   python train_gesture_model.py
-  python train_gesture_model.py --epochs 80 --best_channel 7
+  python train_gesture_model.py --epochs 80
   python train_gesture_model.py --participants 1 2 3 --epochs 10  (quick test)
 """
 
@@ -28,7 +24,7 @@ from sklearn.model_selection import train_test_split
 from tqdm import tqdm
 
 from gesture_model import (
-    GestureClassifier, FeatureNormalizer, NUM_FEATURES,
+    GestureClassifier, FeatureNormalizer, NUM_FEATURES, NUM_CHANNELS,
     extract_features, extract_features_multi_window, build_sequences
 )
 
@@ -40,36 +36,29 @@ from gesture_model import (
 #   4: Wrist Extension, 5: Supination, 6: Pronation, 7: Power Grip,
 #   8: Open Hand, 9: Chuck Grip, 10: Pinch Grip
 
+# We only want Rest, Power Grip (Fist), and Pinch Grip
 GESTURE_MAP = {
     0: 0,   # No Motion -> Rest
-    2: 4,   # Wrist Flexion -> Wrist Flexion
-    4: 5,   # Wrist Extension -> Wrist Extension
     7: 1,   # Power Grip -> Fist
-    8: 2,   # Open Hand -> Open Hand
-    9: 6,   # Chuck Grip -> Chuck Grip
-    10: 3,  # Pinch Grip -> Pinch
+    10: 2,  # Pinch Grip -> Pinch
 }
 
 GESTURE_NAMES = {
     0: "rest",
     1: "fist",
-    2: "open_hand",
-    3: "pinch",
-    4: "wrist_flexion",
-    5: "wrist_extension",
-    6: "chuck_grip",
+    2: "pinch",
 }
 
 
 def load_3dc_dataset(dataset_path, participants=None, channel=None,
                      window_size=200, step_size=50):
     """
-    Load the 3DC dataset and extract features.
+    Load the 3DC dataset and extract features using 3 channels.
 
     Returns:
-        features: np.ndarray (N, 22)
+        features: np.ndarray (N, NUM_FEATURES)
         labels: np.ndarray (N,)
-        channel_used: int
+        channel_used: int (returns 0 for compatibility)
     """
     if participants is None:
         all_dirs = sorted(os.listdir(dataset_path))
@@ -84,58 +73,18 @@ def load_3dc_dataset(dataset_path, participants=None, channel=None,
     print(f"Loading 3DC dataset from {dataset_path}")
     print(f"Participants: {participants}")
     print(f"Window: {window_size} samples, Step: {step_size} samples")
-    print(f"Features per window: {NUM_FEATURES}")
+    print(f"Features per window: {NUM_FEATURES} (from {NUM_CHANNELS} channels)")
 
-    if channel is not None:
-        X, y = _load_single_channel(dataset_path, participants, channel,
-                                     window_size, step_size)
-        return X, y, channel
-    else:
-        print("Finding best single channel (testing channels 0-9)...")
-        best_acc = 0
-        best_ch = 0
-
-        test_participants = participants[:min(5, len(participants))]
-
-        for ch in range(10):
-            X_ch, y_ch = _load_single_channel(dataset_path, test_participants,
-                                               ch, window_size, step_size)
-            if len(X_ch) < 100:
-                continue
-
-            from sklearn.ensemble import RandomForestClassifier
-            from sklearn.preprocessing import StandardScaler
-
-            scaler = StandardScaler()
-            X_scaled = scaler.fit_transform(X_ch)
-
-            X_tr, X_te, y_tr, y_te = train_test_split(
-                X_scaled, y_ch, test_size=0.2, random_state=42, stratify=y_ch
-            )
-
-            clf = RandomForestClassifier(n_estimators=50, random_state=42, n_jobs=-1)
-            clf.fit(X_tr, y_tr)
-            acc = clf.score(X_te, y_te)
-            print(f"  Channel {ch}: accuracy = {acc:.3f} ({len(X_ch)} samples)")
-
-            if acc > best_acc:
-                best_acc = acc
-                best_ch = ch
-
-        print(f"  Best channel: {best_ch} (accuracy {best_acc:.3f})")
-
-        X, y = _load_single_channel(dataset_path, participants, best_ch,
-                                     window_size, step_size)
-        return X, y, best_ch
+    X, y = _load_multi_channel(dataset_path, participants, window_size, step_size)
+    return X, y, 0
 
 
-def _load_single_channel(dataset_path, participants, channel,
-                          window_size, step_size):
-    """Load features from a single EMG channel across participants."""
+def _load_multi_channel(dataset_path, participants, window_size, step_size):
+    """Load features from multiple EMG channels across participants."""
     all_features = []
     all_labels = []
 
-    for p_num in tqdm(participants, desc=f"Loading ch{channel}"):
+    for p_num in tqdm(participants, desc=f"Loading 3 channels"):
         p_dir = os.path.join(dataset_path, f"Participant{p_num}")
         if not os.path.isdir(p_dir):
             continue
@@ -169,17 +118,27 @@ def _load_single_channel(dataset_path, participants, channel,
                 except Exception:
                     continue
 
-                if data.ndim < 2 or data.shape[1] <= channel:
+                if data.ndim < 2:
                     continue
 
-                signal = data[:, channel].astype(np.float32)
+                # Extract first 3 channels
+                num_ch = min(data.shape[1], NUM_CHANNELS)
+                signal = data[:, :num_ch].astype(np.float32)
+                
+                # Pad to 3 channels if fewer are present
+                if signal.shape[1] < NUM_CHANNELS:
+                    pad = np.zeros((signal.shape[0], NUM_CHANNELS - signal.shape[1]), dtype=np.float32)
+                    signal = np.hstack((signal, pad))
 
                 # 3DC dataset is 1000 Hz
-                feats = extract_features_multi_window(
-                    signal, window_size, step_size, sample_rate=1000.0
-                )
+                # Extract features for 3 channels over sliding windows
+                features_list = []
+                for start in range(0, len(signal) - window_size + 1, step_size):
+                    window = signal[start:start + window_size]
+                    features_list.append(extract_features(window, sample_rate=1000.0))
 
-                if len(feats) > 0:
+                if features_list:
+                    feats = np.array(features_list, dtype=np.float32)
                     all_features.append(feats)
                     all_labels.append(
                         np.full(len(feats), our_label, dtype=np.int64)

@@ -8,7 +8,15 @@
 #define CONFIG_H
 
 #include <stdint.h>
-#include <Arduino.h>
+
+#ifdef ARDUINO
+  #include <Arduino.h>
+#else
+  // Stubs for editor/linter when not compiling in Arduino IDE
+  #define A0 14
+  #define A1 15
+  #define A2 16
+#endif
 
 // ============================================================================
 //  EMG Configuration (Arduino UNO)

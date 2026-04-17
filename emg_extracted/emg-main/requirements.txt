@@ -1,0 +1,7 @@
+# Python dependencies for EMG Robotic Hand
+pyserial>=3.5       # Serial communication with Arduino UNO
+
+# Dependencies for real-time visualization
+pyqtgraph>=0.13.0
+PyQt6>=6.5.0
+numpy>=1.24.0

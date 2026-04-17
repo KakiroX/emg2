@@ -16,7 +16,9 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-NUM_FEATURES = 22  # Total features extracted per window
+NUM_CHANNELS = 3
+NUM_FEATURES_PER_CHANNEL = 22
+NUM_FEATURES = NUM_CHANNELS * NUM_FEATURES_PER_CHANNEL  # 66 features per window
 
 
 # =============================================================================
@@ -25,109 +27,127 @@ NUM_FEATURES = 22  # Total features extracted per window
 
 def extract_features(window: np.ndarray, sample_rate: float = 1000.0) -> np.ndarray:
     """
-    Extract time + frequency domain features from a 1D EMG signal window.
+    Extract time + frequency domain features from a 2D EMG signal window.
 
     Args:
-        window: 1D numpy array of EMG samples (single channel).
+        window: 2D numpy array of EMG samples (shape: [window_size, NUM_CHANNELS]).
         sample_rate: Sampling rate in Hz (1000 for 3DC dataset, 150 for Arduino).
 
     Returns:
-        1D numpy array of extracted features (22 features).
+        1D numpy array of extracted features (66 features).
     """
     n = len(window)
     if n < 4:
         return np.zeros(NUM_FEATURES, dtype=np.float32)
 
-    window = window.astype(np.float64)
+    # If 1D was passed by mistake, make it 2D
+    if window.ndim == 1:
+        window = window.reshape(-1, 1)
+        
+    num_channels = min(window.shape[1], NUM_CHANNELS)
+    all_features = []
 
-    # ---- Time-domain features ----
-    abs_window = np.abs(window)
+    for c in range(num_channels):
+        channel_data = window[:, c].astype(np.float64)
 
-    # 1. RMS
-    rms = np.sqrt(np.mean(window ** 2))
-    # 2. MAV
-    mav = np.mean(abs_window)
-    # 3. IEMG (integrated EMG = sum of abs)
-    iemg = np.sum(abs_window)
-    # 4. Waveform Length
-    diffs = np.diff(window)
-    wl = np.sum(np.abs(diffs))
-    # 5. Zero Crossings
-    signs = np.sign(window)
-    zc = float(np.sum(np.abs(np.diff(signs)) > 1))
-    # 6. Slope Sign Changes
-    ssc = float(np.sum(np.abs(np.diff(np.sign(diffs))) > 1)) if len(diffs) > 1 else 0.0
-    # 7. Log Detector
-    log_det = np.exp(np.mean(np.log(abs_window + 1e-10)))
+        # ---- Time-domain features ----
+        abs_window = np.abs(channel_data)
 
-    # Hjorth parameters
-    var0 = np.var(window)
-    d1 = np.diff(window)
-    var1 = np.var(d1) if n > 1 else 0.0
-    d2 = np.diff(d1) if len(d1) > 1 else np.array([0.0])
-    var2 = np.var(d2)
+        # 1. RMS
+        rms = np.sqrt(np.mean(channel_data ** 2))
+        # 2. MAV
+        mav = np.mean(abs_window)
+        # 3. IEMG (integrated EMG = sum of abs)
+        iemg = np.sum(abs_window)
+        # 4. Waveform Length
+        diffs = np.diff(channel_data)
+        wl = np.sum(np.abs(diffs))
+        # 5. Zero Crossings
+        signs = np.sign(channel_data)
+        zc = float(np.sum(np.abs(np.diff(signs)) > 1))
+        # 6. Slope Sign Changes
+        ssc = float(np.sum(np.abs(np.diff(np.sign(diffs))) > 1)) if len(diffs) > 1 else 0.0
+        # 7. Log Detector
+        log_det = np.exp(np.mean(np.log(abs_window + 1e-10)))
 
-    # 8. Activity
-    activity = var0
-    # 9. Mobility
-    mobility = np.sqrt(var1 / var0) if var0 > 1e-12 else 0.0
-    # 10. Complexity
-    mob_d1 = np.sqrt(var2 / var1) if var1 > 1e-12 else 0.0
-    complexity = mob_d1 / mobility if mobility > 1e-12 else 0.0
+        # Hjorth parameters
+        var0 = np.var(channel_data)
+        d1 = np.diff(channel_data)
+        var1 = np.var(d1) if n > 1 else 0.0
+        d2 = np.diff(d1) if len(d1) > 1 else np.array([0.0])
+        var2 = np.var(d2)
 
-    # 11. Kurtosis
-    mean_val = np.mean(window)
-    centered = window - mean_val
-    m4 = np.mean(centered ** 4)
-    m2 = np.mean(centered ** 2)
-    kurtosis = m4 / (m2 ** 2 + 1e-12) - 3.0
+        # 8. Activity
+        activity = var0
+        # 9. Mobility
+        mobility = np.sqrt(var1 / var0) if var0 > 1e-12 else 0.0
+        # 10. Complexity
+        mob_d1 = np.sqrt(var2 / var1) if var1 > 1e-12 else 0.0
+        complexity = mob_d1 / mobility if mobility > 1e-12 else 0.0
 
-    # 12. Skewness
-    m3 = np.mean(centered ** 3)
-    skewness = m3 / (m2 ** 1.5 + 1e-12)
+        # 11. Kurtosis
+        mean_val = np.mean(channel_data)
+        centered = channel_data - mean_val
+        m4 = np.mean(centered ** 4)
+        m2 = np.mean(centered ** 2)
+        kurtosis = m4 / (m2 ** 2 + 1e-12) - 3.0
 
-    # ---- Frequency-domain features ----
-    # Power spectrum via FFT
-    fft_vals = np.fft.rfft(window)
-    psd = np.abs(fft_vals) ** 2 / n
-    freqs = np.fft.rfftfreq(n, d=1.0 / sample_rate)
+        # 12. Skewness
+        m3 = np.mean(centered ** 3)
+        skewness = m3 / (m2 ** 1.5 + 1e-12)
 
-    total_power = np.sum(psd) + 1e-12
+        # ---- Frequency-domain features ----
+        # Power spectrum via FFT
+        fft_vals = np.fft.rfft(channel_data)
+        psd = np.abs(fft_vals) ** 2 / n
+        freqs = np.fft.rfftfreq(n, d=1.0 / sample_rate)
 
-    # 13. Mean Frequency
-    mean_freq = np.sum(freqs * psd) / total_power
+        total_power = np.sum(psd) + 1e-12
 
-    # 14. Median Frequency
-    cumsum_psd = np.cumsum(psd)
-    median_idx = np.searchsorted(cumsum_psd, total_power / 2)
-    median_freq = freqs[min(median_idx, len(freqs) - 1)]
+        # 13. Mean Frequency
+        mean_freq = np.sum(freqs * psd) / total_power
 
-    # 15. Spectral Entropy
-    psd_norm = psd / total_power
-    psd_norm = psd_norm[psd_norm > 1e-12]
-    spectral_entropy = -np.sum(psd_norm * np.log2(psd_norm + 1e-12))
+        # 14. Median Frequency
+        cum_power = np.cumsum(psd)
+        idx = min(np.searchsorted(cum_power, total_power / 2.0), len(freqs) - 1)
+        median_freq = freqs[idx]
 
-    # 16-20. Band powers (normalized) — 5 EMG-relevant bands
-    bands = [(20, 45), (45, 100), (100, 200), (200, 300), (300, 450)]
-    band_powers = []
-    for low, high in bands:
-        mask = (freqs >= low) & (freqs <= high)
-        bp = np.sum(psd[mask]) / total_power if np.any(mask) else 0.0
-        band_powers.append(bp)
+        # 15. Spectral Entropy
+        psd_norm = psd / total_power
+        psd_norm = psd_norm[psd_norm > 0]
+        spectral_entropy = -np.sum(psd_norm * np.log2(psd_norm))
 
-    # 21-22. Auto-regressive coefficients (order 2) via Burg's method (simplified)
-    ar1, ar2 = _simple_ar_coeffs(window, order=2)
+        # Band power (5 bands)
+        # 16. 20-45 Hz
+        bp1 = np.sum(psd[(freqs >= 20) & (freqs < 45)])
+        # 17. 45-100 Hz
+        bp2 = np.sum(psd[(freqs >= 45) & (freqs < 100)])
+        # 18. 100-200 Hz
+        bp3 = np.sum(psd[(freqs >= 100) & (freqs < 200)])
+        # 19. 200-300 Hz
+        bp4 = np.sum(psd[(freqs >= 200) & (freqs < 300)])
+        # 20. 300-450 Hz
+        bp5 = np.sum(psd[(freqs >= 300) & (freqs <= 450)])
 
-    features = np.array([
-        rms, mav, iemg, wl, zc, ssc, log_det,
-        activity, mobility, complexity,
-        kurtosis, skewness,
-        mean_freq, median_freq, spectral_entropy,
-        band_powers[0], band_powers[1], band_powers[2],
-        band_powers[3], band_powers[4],
-        ar1, ar2,
-    ], dtype=np.float32)
-    return features
+        # Auto-regressive (AR) coefficients (order 2, Yule-Walker)
+        # 21, 22. AR1, AR2
+        ar = _simple_ar_coeffs(channel_data, order=2)
+
+        features = [
+            rms, mav, iemg, wl, zc, ssc, log_det,
+            activity, mobility, complexity, kurtosis, skewness,
+            mean_freq, median_freq, spectral_entropy,
+            bp1, bp2, bp3, bp4, bp5,
+            ar[0], ar[1]
+        ]
+        all_features.extend(features)
+
+    # Pad with zeros if we provided fewer than NUM_CHANNELS channels
+    if num_channels < NUM_CHANNELS:
+        missing = NUM_CHANNELS - num_channels
+        all_features.extend([0.0] * (missing * NUM_FEATURES_PER_CHANNEL))
+
+    return np.array(all_features, dtype=np.float32)
 
 
 def _simple_ar_coeffs(signal: np.ndarray, order: int = 2) -> tuple:
