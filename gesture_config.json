@@ -1,0 +1,47 @@
+{
+  "gestures": {
+    "rest": {
+      "command": "none",
+      "key": null,
+      "description": "No action (resting state)"
+    },
+    "fist": {
+      "command": "draw",
+      "key": "mouse_down",
+      "description": "Draw - hold to draw lines"
+    },
+    "open_hand": {
+      "command": "undo",
+      "key": "ctrl+z",
+      "description": "Undo last drawing (Ctrl+Z)"
+    },
+    "pinch": {
+      "command": "user_defined",
+      "key": null,
+      "description": "Pinch grip - assign your command"
+    },
+    "wrist_flexion": {
+      "command": "user_defined",
+      "key": null,
+      "description": "Wrist flexion - assign your command"
+    },
+    "wrist_extension": {
+      "command": "user_defined",
+      "key": null,
+      "description": "Wrist extension - assign your command"
+    },
+    "chuck_grip": {
+      "command": "user_defined",
+      "key": null,
+      "description": "Chuck grip - assign your command"
+    }
+  },
+  "confidence_threshold": 0.65,
+  "debounce_ms": 400,
+  "window_size_samples": 30,
+  "model_path": "models/gesture_classifier.pth",
+  "normalizer_path": "models/feature_normalizer.npz",
+  "use_user_model": false,
+  "user_model_path": "models/gesture_classifier_user.pth",
+  "user_normalizer_path": "models/feature_normalizer_user.npz"
+}

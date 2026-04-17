@@ -1,0 +1,32 @@
+# Binaries
+arduino-cli.exe
+*.exe
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+
+# Arduino
+build/
+libraries/
+*.hex
+*.elf
+
+# Large datasets (don't push to git)
+3DCDataset-main/
+emg2pose-main/
+Wrist2Finger-master/
+
+# Trained models (too large for git)
+models/
+calibration_data/
+
+# IDE
+.vscode/
+
+# OS
+Thumbs.db
+.DS_Store
