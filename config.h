@@ -8,15 +8,7 @@
 #define CONFIG_H
 
 #include <stdint.h>
-
-#ifdef ARDUINO
-  #include <Arduino.h>
-#else
-  // Stubs for editor/linter when not compiling in Arduino IDE
-  #define A0 14
-  #define A1 15
-  #define A2 16
-#endif
+#include <Arduino.h>
 
 // ============================================================================
 //  EMG Configuration (Arduino UNO)
@@ -24,13 +16,19 @@
 // We are now using 2 BioAmp EXG pills directly connected to Arduino UNO
 #define EMG_CHANNEL_COUNT  2
 
-static const uint8_t EMG_PINS[EMG_CHANNEL_COUNT] = {A1, A0};
+static const uint8_t EMG_PINS[EMG_CHANNEL_COUNT] = {A0, A1};
 
 // Sampling rate per channel (Hz)
-#define EMG_SAMPLE_RATE_HZ    100
+#define EMG_SAMPLE_RATE_HZ    150
 
 // Moving-average window for envelope extraction
 #define EMG_ENVELOPE_WINDOW   128
+
+// ============================================================================
+//  IMU Configuration (MPU6050 via Hardware I2C - A4/A5)
+// ============================================================================
+#define IMU_ENABLED           1
+#define MPU_ADDR              0x68
 
 // ============================================================================
 //  Servo Configuration  (Arduino UNO — Robotic Hand)

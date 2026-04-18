@@ -195,7 +195,7 @@ def extract_calibration_features(all_data: dict, window_size: int = 30,
         for signal in signals:
             for start in range(0, len(signal) - window_size + 1, step_size):
                 window = signal[start:start + window_size]
-                feats = extract_features(window, sample_rate=100.0)
+                feats = extract_features(window, sample_rate=SAMPLE_RATE_HZ)
                 all_features.append(feats)
                 all_labels.append(label)
 

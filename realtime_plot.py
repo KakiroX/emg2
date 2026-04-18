@@ -18,9 +18,9 @@ from gesture_model import GestureClassifier, FeatureNormalizer, extract_features
 
 # --- Configuration ---
 BAUD_RATE = 115200
-WINDOW_SIZE = 500  # Number of samples to show on screen (~5 seconds at 100Hz)
+WINDOW_SIZE = 500  # Number of samples to show on screen (~3.3 seconds at 150Hz)
 NUM_CHANNELS = 2
-SAMPLE_RATE_HZ = 100.0
+SAMPLE_RATE_HZ = 150.0
 
 # Data buffers (thread-safe-ish via GIL and deque atomic appends)
 data_buffers = {}

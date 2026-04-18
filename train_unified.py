@@ -65,7 +65,7 @@ def load_user_data(data_dir="calibration_data", gestures=None, window_size=30, s
         for rf in rep_files:
             signal = np.load(os.path.join(data_dir, rf))
             feats = extract_features_multi_window(
-                signal, window_size=window_size, step_size=step_size, sample_rate=100.0
+                signal, window_size=window_size, step_size=step_size, sample_rate=150.0
             )
             if len(feats) > 0:
                 all_features.append(feats)
