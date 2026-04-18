@@ -21,13 +21,13 @@
 // ============================================================================
 //  EMG Configuration (Arduino UNO)
 // ============================================================================
-// We are now using 3 BioAmp EXG pills directly connected to Arduino UNO
-#define EMG_CHANNEL_COUNT  3
+// We are now using 2 BioAmp EXG pills directly connected to Arduino UNO
+#define EMG_CHANNEL_COUNT  2
 
-static const uint8_t EMG_PINS[EMG_CHANNEL_COUNT] = {A0, A1, A2};
+static const uint8_t EMG_PINS[EMG_CHANNEL_COUNT] = {A1, A0};
 
 // Sampling rate per channel (Hz)
-#define EMG_SAMPLE_RATE_HZ    150
+#define EMG_SAMPLE_RATE_HZ    100
 
 // Moving-average window for envelope extraction
 #define EMG_ENVELOPE_WINDOW   128

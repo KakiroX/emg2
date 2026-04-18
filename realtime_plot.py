@@ -18,18 +18,154 @@ from gesture_model import GestureClassifier, FeatureNormalizer, extract_features
 
 # --- Configuration ---
 BAUD_RATE = 115200
-WINDOW_SIZE = 500  # Number of samples to show on screen (~3.3 seconds at 150Hz)
-NUM_CHANNELS = 3
+WINDOW_SIZE = 500  # Number of samples to show on screen (~5 seconds at 100Hz)
+NUM_CHANNELS = 2
+SAMPLE_RATE_HZ = 100.0
 
 # Data buffers (thread-safe-ish via GIL and deque atomic appends)
-data_buffers = {
-    'sig1': collections.deque(np.zeros(WINDOW_SIZE), maxlen=WINDOW_SIZE),
-    'env1': collections.deque(np.zeros(WINDOW_SIZE), maxlen=WINDOW_SIZE),
-    'sig2': collections.deque(np.zeros(WINDOW_SIZE), maxlen=WINDOW_SIZE),
-    'env2': collections.deque(np.zeros(WINDOW_SIZE), maxlen=WINDOW_SIZE),
-    'sig3': collections.deque(np.zeros(WINDOW_SIZE), maxlen=WINDOW_SIZE),
-    'env3': collections.deque(np.zeros(WINDOW_SIZE), maxlen=WINDOW_SIZE),
+data_buffers = {}
+for i in range(NUM_CHANNELS):
+    data_buffers[f'sig{i+1}'] = collections.deque(np.zeros(WINDOW_SIZE), maxlen=WINDOW_SIZE)
+    data_buffers[f'env{i+1}'] = collections.deque(np.zeros(WINDOW_SIZE), maxlen=WINDOW_SIZE)
+
+# Shared state for classification (updated by background thread)
+classification_result = {
+    'gesture_name': 'INITIALIZING...',
+    'confidence': 0.0,
+    'last_update': 0
 }
+
+# --- Serial Port Management ---
+available_ports = []
+active_port_index = 0
+last_valid_time = time.time()
+switch_requested = False
+
+def get_all_ports():
+    return [p.device for p in serial.tools.list_ports.comports()]
+
+def switch_port(manual=False):
+    """Signal the background thread to switch to the next available COM port."""
+    global switch_requested
+    switch_requested = True
+    
+    if manual:
+        print("Manually switching port...")
+    else:
+        print("Auto-switching port (No data timeout)...")
+
+def serial_reader_thread():
+    """Background thread to read from serial port and run classification."""
+    global available_ports, active_port_index, last_valid_time, switch_requested, classification_result
+    
+    # Initialize port list
+    available_ports = get_all_ports()
+    if available_ports:
+        # Try to find Arduino-like description first
+        for i, p in enumerate(serial.tools.list_ports.comports()):
+            if "Arduino" in p.description or "CH340" in p.description or "ttyACM" in p.device:
+                active_port_index = i
+                break
+    
+    # Classification assets
+    model, normalizer, gesture_names, config = load_classification_assets()
+    class_window_size = config.get("window_size_samples", 30)
+    classify_every_n = 5  # Only run model every N samples to save CPU
+    sample_count = 0
+    
+    while True:
+        # Handle port switching logic
+        if switch_requested:
+            switch_requested = False
+            ports = get_all_ports()
+            if ports:
+                available_ports = ports
+                active_port_index = (active_port_index + 1) % len(available_ports)
+                print(f"Switching to port: {available_ports[active_port_index]}")
+            last_valid_time = time.time() + 2.0
+            
+        if not available_ports:
+            available_ports = get_all_ports()
+            if not available_ports:
+                time.sleep(1)
+                continue
+                
+        port_name = available_ports[active_port_index]
+        ser_conn = None
+        
+        try:
+            ser_conn = serial.Serial(port_name, BAUD_RATE, timeout=0.01) # Low timeout for responsiveness
+            print(f"Connected to {port_name} at {BAUD_RATE} baud.")
+            ser_conn.reset_input_buffer()
+            
+            # Robust line reading buffer
+            serial_buffer = b""
+            
+            while not switch_requested:
+                if ser_conn.in_waiting:
+                    # Read all available bytes
+                    new_data = ser_conn.read(ser_conn.in_waiting)
+                    serial_buffer += new_data
+                    
+                    # Process complete lines
+                    while b'\n' in serial_buffer:
+                        line_bytes, serial_buffer = serial_buffer.split(b'\n', 1)
+                        line = line_bytes.decode('utf-8', errors='ignore').strip()
+                        
+                        if line:
+                            parts = line.split(',')
+                            if len(parts) >= 2:
+                                try:
+                                    channels_received = min(NUM_CHANNELS, len(parts) // 2)
+                                    for i in range(channels_received):
+                                        data_buffers[f'sig{i+1}'].append(float(parts[2*i]))
+                                        data_buffers[f'env{i+1}'].append(float(parts[2*i+1]))
+                                    
+                                    for i in range(channels_received, NUM_CHANNELS):
+                                        data_buffers[f'sig{i+1}'].append(0.0)
+                                        data_buffers[f'env{i+1}'].append(0.0)
+                                    
+                                    last_valid_time = time.time()
+                                    sample_count += 1
+                                    
+                                    # --- Run Classification in background thread ---
+                                    if model is not None and sample_count >= classify_every_n and len(data_buffers['sig1']) >= class_window_size:
+                                        sample_count = 0
+                                        # Snapshot the window
+                                        window = np.stack([
+                                            np.array(list(data_buffers[f'sig{i+1}']))[-class_window_size:] for i in range(NUM_CHANNELS)
+                                        ], axis=1)
+                                        
+                                        features = extract_features(window, sample_rate=SAMPLE_RATE_HZ)
+                                        if normalizer and normalizer.mean is not None:
+                                            features = normalizer.transform(features.reshape(1, -1))[0]
+                                            
+                                        with torch.no_grad():
+                                            x = torch.tensor(features, dtype=torch.float32).unsqueeze(0)
+                                            logits = model(x)
+                                            probs = torch.softmax(logits, dim=-1)
+                                            confidence, predicted = torch.max(probs, dim=-1)
+                                            
+                                        gesture_idx = predicted.item()
+                                        classification_result['gesture_name'] = gesture_names.get(gesture_idx, f"CLASS {gesture_idx}")
+                                        classification_result['confidence'] = confidence.item()
+                                        classification_result['last_update'] = time.time()
+                                        
+                                except (ValueError, IndexError):
+                                    pass
+                else:
+                    time.sleep(0.005)
+                    
+        except Exception as e:
+            time.sleep(0.5)
+            if time.time() - last_valid_time > 2.0:
+                switch_requested = True
+        finally:
+            if ser_conn:
+                try:
+                    ser_conn.close()
+                except:
+                    pass
 
 def load_classification_assets():
     """Load model, normalizer and class names based on gesture_config.json."""
@@ -56,7 +192,7 @@ def load_classification_assets():
     # Load model
     checkpoint = torch.load(model_path, map_location="cpu", weights_only=True)
     model = GestureClassifier(
-        num_features=checkpoint.get('num_features', 66),
+        num_features=checkpoint.get('num_features', 22),
         num_classes=checkpoint['num_classes'],
         seq_mode=checkpoint.get('seq_mode', False),
     )
@@ -80,78 +216,34 @@ def load_classification_assets():
 
     return model, normalizer, gesture_names, config
 
-def auto_detect_serial_port():
-    """Finds the first available serial port, preferring Arduino UNO."""
-    ports = serial.tools.list_ports.comports()
-    if not ports:
-        return None
-    for port in ports:
-        if "Arduino" in port.description or "CH340" in port.description or "ttyACM" in port.device:
-            return port.device
-    return ports[0].device # Fallback to first available
-
-def serial_reader_thread(port_name):
-    """Background thread to read from serial port continuously."""
-    try:
-        ser = serial.Serial(port_name, BAUD_RATE, timeout=1)
-        print(f"Connected to {port_name} at {BAUD_RATE} baud.")
-        
-        # Flush initial garbage
-        ser.reset_input_buffer()
-        for _ in range(5): 
-            ser.readline() 
-
-        line_count = 0
-        while True:
-            if ser.in_waiting:
-                raw_line = ser.readline()
-                line = raw_line.decode('utf-8', errors='ignore').strip()
-                if not line:
-                    continue
-                
-                parts = line.split(',')
-                if len(parts) == 6:
-                    try:
-                        # Emg Standalone format: Sig1,Env1,Sig2,Env2,Sig3,Env3
-                        data_buffers['sig1'].append(float(parts[0]))
-                        data_buffers['env1'].append(float(parts[1]))
-                        data_buffers['sig2'].append(float(parts[2]))
-                        data_buffers['env2'].append(float(parts[3]))
-                        data_buffers['sig3'].append(float(parts[4]))
-                        data_buffers['env3'].append(float(parts[5]))
-                        
-                        line_count += 1
-                        if line_count % 100 == 0:
-                            print(f"Received {line_count} packets... (Last: {line})")
-                    except ValueError:
-                        print(f"Skipping malformed line (ValueError): {line}")
-                else:
-                    if line_count < 10: # Only print first few malformed lines to avoid spam
-                        print(f"Skipping malformed line (Unexpected length {len(parts)}): {line}")
-    except Exception as e:
-        print(f"Serial Error: {e}")
-
 # --- GUI Setup ---
 app = QApplication(sys.argv)
 
-port = auto_detect_serial_port()
-if not port:
-    QMessageBox.critical(None, "Error", "No Serial Ports found! Please connect your Arduino UNO.")
-    sys.exit(1)
+# Check if ports exist
+if not get_all_ports():
+    QMessageBox.warning(None, "Warning", "No Serial Ports found! Connect your Arduino, the app will auto-connect.")
 
 # Load classifier assets
 model, normalizer, gesture_names, config = load_classification_assets()
 class_window_size = config.get("window_size_samples", 30)
 
 # Start background thread for reading serial data
-thread = threading.Thread(target=serial_reader_thread, args=(port,), daemon=True)
+thread = threading.Thread(target=serial_reader_thread, daemon=True)
 thread.start()
 
-# Main Window
-main_widget = QWidget()
+# Main Window with Key Press Event
+class MainWindow(QWidget):
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_C:
+            switch_port(manual=True)
+        super().keyPressEvent(event)
+
+main_widget = MainWindow()
 main_widget.setWindowTitle("Real-Time EMG Signals & Gesture Indicator")
 main_widget.resize(1000, 900)
 main_widget.setStyleSheet("background-color: #121212;")
+# Allow focus so key presses are registered
+main_widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 layout = QVBoxLayout()
 main_widget.setLayout(layout)
 
@@ -180,8 +272,8 @@ plots = []
 curves_sig = []
 curves_env = []
 
-colors_sig = ['#00E5FF', '#69F0AE', '#FF4081'] # Cyan, Mint, Pink for raw signals
-colors_env = ['#FFD740', '#FFAB40', '#E040FB'] # Yellow, Orange, Purple for envelopes
+colors_sig = ['#00E5FF', '#FF4081'] # Cyan, Pink
+colors_env = ['#FFD740', '#69F0AE'] # Yellow, Green
 
 for i in range(NUM_CHANNELS):
     p = win.addPlot(title=f"EMG Channel {i+1}")
@@ -208,54 +300,28 @@ for i in range(NUM_CHANNELS):
 
 # --- Update Function ---
 def update():
-    """Timer callback to update the plots and run classification."""
-    # Convert deques to arrays
-    sig1_arr = np.array(data_buffers['sig1'])
-    sig2_arr = np.array(data_buffers['sig2'])
-    sig3_arr = np.array(data_buffers['sig3'])
+    """Timer callback to update the plots and labels."""
+    global last_valid_time
     
-    env1_arr = np.array(data_buffers['env1'])
-    env2_arr = np.array(data_buffers['env2'])
-    env3_arr = np.array(data_buffers['env3'])
-
+    # Auto-switch port if no valid packet received in 1.5 seconds
+    if time.time() - last_valid_time > 1.5:
+        switch_port(manual=False)
+        
     # Update Plots
-    curves_sig[0].setData(sig1_arr)
-    curves_env[0].setData(env1_arr)
-    curves_sig[1].setData(sig2_arr)
-    curves_env[1].setData(env2_arr)
-    curves_sig[2].setData(sig3_arr)
-    curves_env[2].setData(env3_arr)
+    for i in range(NUM_CHANNELS):
+        sig_arr = np.array(data_buffers[f'sig{i+1}'])
+        env_arr = np.array(data_buffers[f'env{i+1}'])
+        curves_sig[i].setData(sig_arr)
+        curves_env[i].setData(env_arr)
 
-    # --- Classification ---
-    if model is not None and len(sig1_arr) >= class_window_size:
-        # Extract the last window_size samples for 3 channels
-        # Shape: (class_window_size, 3)
-        window = np.stack([
-            sig1_arr[-class_window_size:],
-            sig2_arr[-class_window_size:],
-            sig3_arr[-class_window_size:]
-        ], axis=1)
-        
-        # Extract features (66 features total)
-        features = extract_features(window, sample_rate=150.0)
-        
-        # Normalize
-        if normalizer and normalizer.mean is not None:
-            features = normalizer.transform(features.reshape(1, -1))[0]
-            
-        # Inference
-        with torch.no_grad():
-            x = torch.tensor(features, dtype=torch.float32).unsqueeze(0)
-            logits = model(x)
-            probs = torch.softmax(logits, dim=-1)
-            confidence, predicted = torch.max(probs, dim=-1)
-            
-        gesture_idx = predicted.item()
-        conf = confidence.item()
-        gesture_name = gesture_names.get(gesture_idx, f"CLASS {gesture_idx}")
+    # --- Classification Labels ---
+    if model is not None:
+        gesture_name = classification_result['gesture_name']
+        conf = classification_result['confidence']
         
         # Update labels
-        gesture_label.setText(gesture_name.upper().replace('_', ' '))
+        port_name = available_ports[active_port_index] if available_ports else "None"
+        gesture_label.setText(f"{gesture_name.upper().replace('_', ' ')} [{port_name}]")
         conf_label.setText(f"Confidence: {conf:.1%}")
         
         # Visual feedback for confidence
@@ -272,9 +338,8 @@ def update():
             else:
                 gesture_label.setStyleSheet("color: #69F0AE; margin-top: 10px;")
     else:
-        if model is None:
-            gesture_label.setText("NO MODEL LOADED")
-            gesture_label.setStyleSheet("color: #F44336; margin-top: 10px;")
+        gesture_label.setText("NO MODEL LOADED")
+        gesture_label.setStyleSheet("color: #F44336; margin-top: 10px;")
 
 # Setup Timer to update GUI at ~30 FPS
 timer = QTimer()
@@ -282,6 +347,8 @@ timer.timeout.connect(update)
 timer.start(30)
 
 if __name__ == '__main__':
-    print(f"Starting GUI with Gesture Indicator. Listening on {port}...")
+    print(f"Starting GUI with Gesture Indicator.")
+    print("Press 'c' to manually switch COM ports.")
     main_widget.show()
     sys.exit(app.exec())
+

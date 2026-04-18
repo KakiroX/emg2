@@ -1,10 +1,5 @@
 {
   "gestures": {
-    "rest": {
-      "command": "none",
-      "key": null,
-      "description": "No action (resting state)"
-    },
     "pinch": {
       "command": "draw",
       "key": "mouse_down",
@@ -14,6 +9,11 @@
       "command": "undo",
       "key": "ctrl+z",
       "description": "Undo last drawing (Ctrl+Z)"
+    },
+    "rest": {
+      "command": "none",
+      "key": null,
+      "description": "No action (resting state)"
     }
   },
   "confidence_threshold": 0.65,

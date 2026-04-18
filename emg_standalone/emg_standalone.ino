@@ -108,7 +108,7 @@ void loop() {
             int signal = apply_filter(sensor_value, &emg_channels[i].filter_state);
             int envelop = get_envelope(abs(signal), &emg_channels[i]);
 
-            // Output format: Sig1,Env1,Sig2,Env2,Sig3,Env3
+            // Output format: Sig1,Env1
             Serial.print(signal);
             Serial.print(",");
             Serial.print(envelop);

@@ -36,29 +36,29 @@ from gesture_model import (
 #   4: Wrist Extension, 5: Supination, 6: Pronation, 7: Power Grip,
 #   8: Open Hand, 9: Chuck Grip, 10: Pinch Grip
 
-# We only want Rest, Power Grip (Fist), and Pinch Grip
+# We only want Pinch Grip, Power Grip (Fist), and Rest
 GESTURE_MAP = {
-    0: 0,   # No Motion -> Rest
+    10: 0,  # Pinch Grip -> Pinch
     7: 1,   # Power Grip -> Fist
-    10: 2,  # Pinch Grip -> Pinch
+    0: 2,   # No Motion -> Rest
 }
 
 GESTURE_NAMES = {
-    0: "rest",
+    0: "pinch",
     1: "fist",
-    2: "pinch",
+    2: "rest",
 }
 
 
-def load_3dc_dataset(dataset_path, participants=None, channel=None,
+def load_3dc_dataset(dataset_path, participants=None, channel=0,
                      window_size=200, step_size=50):
     """
-    Load the 3DC dataset and extract features using 3 channels.
+    Load the 3DC dataset and extract features using 1 channel.
 
     Returns:
         features: np.ndarray (N, NUM_FEATURES)
         labels: np.ndarray (N,)
-        channel_used: int (returns 0 for compatibility)
+        channel_used: int
     """
     if participants is None:
         all_dirs = sorted(os.listdir(dataset_path))
@@ -75,16 +75,16 @@ def load_3dc_dataset(dataset_path, participants=None, channel=None,
     print(f"Window: {window_size} samples, Step: {step_size} samples")
     print(f"Features per window: {NUM_FEATURES} (from {NUM_CHANNELS} channels)")
 
-    X, y = _load_multi_channel(dataset_path, participants, window_size, step_size)
-    return X, y, 0
+    X, y = _load_single_channel(dataset_path, participants, channel, window_size, step_size)
+    return X, y, channel
 
 
-def _load_multi_channel(dataset_path, participants, window_size, step_size):
-    """Load features from multiple EMG channels across participants."""
+def _load_single_channel(dataset_path, participants, channel, window_size, step_size):
+    """Load features from a single EMG channel across participants."""
     all_features = []
     all_labels = []
 
-    for p_num in tqdm(participants, desc=f"Loading 3 channels"):
+    for p_num in tqdm(participants, desc=f"Loading channel {channel}"):
         p_dir = os.path.join(dataset_path, f"Participant{p_num}")
         if not os.path.isdir(p_dir):
             continue
@@ -118,20 +118,14 @@ def _load_multi_channel(dataset_path, participants, window_size, step_size):
                 except Exception:
                     continue
 
-                if data.ndim < 2:
+                if data.ndim < 2 or data.shape[1] <= channel + 1:
                     continue
 
-                # Extract first 3 channels
-                num_ch = min(data.shape[1], NUM_CHANNELS)
-                signal = data[:, :num_ch].astype(np.float32)
-                
-                # Pad to 3 channels if fewer are present
-                if signal.shape[1] < NUM_CHANNELS:
-                    pad = np.zeros((signal.shape[0], NUM_CHANNELS - signal.shape[1]), dtype=np.float32)
-                    signal = np.hstack((signal, pad))
+                # Extract the requested channels (now 2 channels)
+                signal = data[:, channel:channel+2].astype(np.float32)
 
                 # 3DC dataset is 1000 Hz
-                # Extract features for 3 channels over sliding windows
+                # Extract features for channels over sliding windows
                 features_list = []
                 for start in range(0, len(signal) - window_size + 1, step_size):
                     window = signal[start:start + window_size]

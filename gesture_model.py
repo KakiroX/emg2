@@ -16,9 +16,9 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-NUM_CHANNELS = 3
+NUM_CHANNELS = 2
 NUM_FEATURES_PER_CHANNEL = 22
-NUM_FEATURES = NUM_CHANNELS * NUM_FEATURES_PER_CHANNEL  # 66 features per window
+NUM_FEATURES = NUM_CHANNELS * NUM_FEATURES_PER_CHANNEL  # 44 features per window
 
 
 # =============================================================================

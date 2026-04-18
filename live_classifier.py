@@ -271,59 +271,83 @@ class LiveClassifier:
         return gesture_name, conf
 
     def serial_reader(self, port_name: str):
-        """Background thread: read serial data and classify."""
-        try:
-            ser = serial.Serial(port_name, BAUD_RATE, timeout=1)
-            print(f"Connected to {port_name}")
-            ser.reset_input_buffer()
-            for _ in range(5):
-                ser.readline()
+        """Background thread: read serial data and classify with auto-reconnect."""
+        classify_interval = 0.05  # Classify every 50ms
+        last_classify = 0
+        ser = None
 
-            classify_interval = 0.1  # Classify every 100ms
-            last_classify = 0
+        def connect():
+            try:
+                s = serial.Serial(port_name, BAUD_RATE, timeout=0.01)
+                print(f"Connected to {port_name}")
+                s.reset_input_buffer()
+                return s
+            except Exception as e:
+                return None
 
-            while self.running:
+        serial_buffer = b""
+
+        while self.running:
+            if ser is None or not ser.is_open:
+                ser = connect()
+                if ser is None:
+                    time.sleep(1)
+                    continue
+                serial_buffer = b""
+
+            try:
                 if ser.in_waiting:
-                    line = ser.readline().decode('utf-8', errors='ignore').strip()
-                    if not line:
-                        continue
-                    parts = line.split(',')
-                    # Expecting format: Sig1,Env1,Sig2,Env2,Sig3,Env3
-                    if len(parts) == 6:
-                        try:
-                            sig1 = float(parts[0])
-                            sig2 = float(parts[2])
-                            sig3 = float(parts[4])
-                            
-                            # For plotting, just plot channel 1 or average
-                            env1 = float(parts[1])
-                            self.signal_buffer.append(sig1)
-                            self.envelope_buffer.append(env1)
-                            
-                            # Store the 3 channels in the classification buffer
-                            self.buffer.append([sig1, sig2, sig3])
-                        except (ValueError, IndexError):
-                            pass
-
-                # Classify periodically
+                    serial_buffer += ser.read(ser.in_waiting)
+                    
+                    while b'\n' in serial_buffer:
+                        line_bytes, serial_buffer = serial_buffer.split(b'\n', 1)
+                        line = line_bytes.decode('utf-8', errors='ignore').strip()
+                        
+                        if not line:
+                            continue
+                        parts = line.split(',')
+                        # Expecting format: Sig1,Env1,Sig2,Env2
+                        if len(parts) >= 4:
+                            try:
+                                sig1 = float(parts[0])
+                                sig2 = float(parts[2])
+                                
+                                # For plotting (channel 1)
+                                env1 = float(parts[1])
+                                self.signal_buffer.append(sig1)
+                                self.envelope_buffer.append(env1)
+                                
+                                # Store both channels
+                                self.buffer.append([sig1, sig2])
+                            except ValueError:
+                                pass
+                else:
+                    time.sleep(0.005)
+                
+                # Periodic classification
                 now = time.time()
                 if now - last_classify >= classify_interval:
                     last_classify = now
                     gesture, confidence = self.classify()
 
-                    # Debounce + confidence threshold
                     if confidence >= self.confidence_threshold:
                         elapsed_ms = (now - self.last_command_time) * 1000
                         if gesture != self.current_gesture and elapsed_ms > self.debounce_ms:
                             self.current_gesture = gesture
                             self.last_command_time = now
                     elif self.current_gesture != "rest":
-                        # Low confidence -> fall back to rest
                         self.current_gesture = "rest"
+                        
+            except (serial.SerialException, OSError):
+                print(f"Lost connection to {port_name}. Reconnecting...")
+                if ser: ser.close()
+                ser = None
+                time.sleep(1)
+            except Exception as e:
+                print(f"Error in serial reader: {e}")
+                time.sleep(0.1)
 
-        except Exception as e:
-            print(f"Serial Error: {e}")
-            self.running = False
+        if ser: ser.close()
 
     def run_console(self, port_name: str, dispatcher: CommandDispatcher):
         """Run in console mode (no GUI)."""

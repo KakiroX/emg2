@@ -32,8 +32,8 @@ from gesture_model import (
 #  Default Config
 # ============================================================================
 BAUD_RATE = 115200
-SAMPLE_RATE_HZ = 150  # Arduino EMG sample rate from config.h
-DEFAULT_GESTURES = ["rest", "fist", "pinch"]
+SAMPLE_RATE_HZ = 100  # Arduino EMG sample rate from config.h
+DEFAULT_GESTURES = ["pinch", "fist", "rest"]
 DEFAULT_DURATION = 5  # seconds per gesture recording
 DEFAULT_REPS = 3      # repetitions per gesture
 
@@ -51,41 +51,43 @@ def auto_detect_port():
 
 def record_emg(ser: serial.Serial, duration_sec: float):
     """
-    Record 3-channel EMG from Arduino for a given duration.
+    Record 2-channel EMG from Arduino for a given duration.
     
-    The Arduino sends CSV: Sig1,Env1,Sig2,Env2,Sig3,Env3
-    We extract Sig1, Sig2, Sig3 (columns 0, 2, 4).
-    
-    Args:
-        ser: Open serial port object
-        duration_sec: How long to record in seconds
-    
-    Returns:
-        2D numpy array of recorded EMG signal samples (shape: [N, 3])
+    The Arduino sends CSV: Sig1,Env1,Sig2,Env2
     """
+    # Drain any old data to start fresh
     ser.reset_input_buffer()
+    time.sleep(0.1)
+    ser.read(ser.in_waiting) 
     
-    # Flush initial garbage
-    for _ in range(10):
-        ser.readline()
-
     samples = []
     start_time = time.time()
-
+    serial_buffer = b""
+    
     while (time.time() - start_time) < duration_sec:
-        if ser.in_waiting:
-            line = ser.readline().decode('utf-8', errors='ignore').strip()
-            if not line:
-                continue
-            parts = line.split(',')
-            if len(parts) == 6:
-                try:
-                    sig1 = float(parts[0])
-                    sig2 = float(parts[2])
-                    sig3 = float(parts[4])
-                    samples.append([sig1, sig2, sig3])
-                except (ValueError, IndexError):
-                    pass
+        try:
+            if ser.in_waiting:
+                serial_buffer += ser.read(ser.in_waiting)
+                
+                while b'\n' in serial_buffer:
+                    line_bytes, serial_buffer = serial_buffer.split(b'\n', 1)
+                    line = line_bytes.decode('utf-8', errors='ignore').strip()
+                    
+                    if not line:
+                        continue
+                    parts = line.split(',')
+                    if len(parts) >= 4:
+                        try:
+                            sig1 = float(parts[0])
+                            sig2 = float(parts[2])
+                            samples.append([sig1, sig2])
+                        except (ValueError, IndexError):
+                            pass
+            else:
+                time.sleep(0.001)
+        except (serial.SerialException, OSError) as e:
+            print(f"\n[ERROR] Serial connection lost: {e}")
+            return np.array(samples) if samples else None
 
     return np.array(samples, dtype=np.float32)
 
@@ -93,71 +95,74 @@ def record_emg(ser: serial.Serial, duration_sec: float):
 def run_calibration(port_name: str, gestures: list, duration: float,
                     reps: int, output_dir: str):
     """
-    Run interactive calibration session.
-    
-    Args:
-        port_name: Serial port
-        gestures: List of gesture names to record
-        duration: Seconds per recording
-        reps: Number of repetitions per gesture
-        output_dir: Where to save calibration data
+    Run interactive calibration session with robust serial handling.
     """
     os.makedirs(output_dir, exist_ok=True)
     
     print("\n" + "=" * 60)
-    print("    EMG Gesture Calibration Tool (3 Channels)")
+    print("    EMG Gesture Calibration Tool (2 Channels)")
     print("=" * 60)
     print(f"\nPort: {port_name}")
-    print(f"Gestures to record: {gestures}")
-    print(f"Duration per recording: {duration}s")
-    print(f"Repetitions per gesture: {reps}")
-    print(f"\nTotal recordings: {len(gestures) * reps}")
-    print(f"Estimated time: {len(gestures) * reps * (duration + 3):.0f} seconds\n")
+    print(f"Gestures: {gestures}")
+    print(f"Reps: {reps} | Duration: {duration}s")
+    print("=" * 60)
 
-    input("Press ENTER when ready to begin...")
+    input("\nPress ENTER when ready to begin...")
 
-    all_data = {}  # gesture_name -> list of signal arrays
+    all_data = {}
+    ser = None
     
-    print(f"Opening port {port_name}...")
-    ser = serial.Serial(port_name, BAUD_RATE, timeout=1)
-    print("Waiting for Arduino to reset...")
-    time.sleep(2)  # Wait for Arduino bootloader to finish
+    def get_serial():
+        nonlocal ser
+        if ser and ser.is_open:
+            return ser
+        try:
+            ser = serial.Serial(port_name, BAUD_RATE, timeout=0.5)
+            time.sleep(2) # Arduino reset
+            return ser
+        except Exception as e:
+            print(f"Failed to connect: {e}")
+            return None
 
     try:
         for gesture in gestures:
             all_data[gesture] = []
-            print(f"\n--- Gesture: '{gesture}' ({reps} repetitions) ---")
+            print(f"\n>>> GESTURE: '{gesture.upper()}' ({reps} repetitions)")
 
             for rep in range(reps):
-                print(f"\n  Rep {rep + 1}/{reps}")
-                print(f"  Get ready to perform '{gesture}'...")
-                
-                # Countdown
+                print(f"\n  Rep {rep + 1}/{reps}. Prepare...")
                 for i in range(3, 0, -1):
                     print(f"  {i}...")
                     time.sleep(1)
                 
                 print(f"  >>> GO! Perform '{gesture}' NOW! <<<")
                 
-                signal = record_emg(ser, duration)
-                all_data[gesture].append(signal)
-                
-                print(f"  Done! Recorded {len(signal)} samples "
-                      f"({len(signal)/SAMPLE_RATE_HZ:.1f}s)")
-                
-                if rep < reps - 1:
-                    print("  Relax for a moment...")
+                # Ensure serial is connected
+                while get_serial() is None:
+                    print("  Waiting for Arduino... Check connection.")
                     time.sleep(2)
+                
+                signal = record_emg(ser, duration)
+                
+                if signal is None or len(signal) == 0:
+                    print("  [RETRY] No data received. Retrying this rep...")
+                    rep -= 1
+                    if ser: ser.close()
+                    ser = None
+                    continue
+                    
+                all_data[gesture].append(signal)
+                print(f"  Captured {len(signal)} samples.")
+                time.sleep(1)
     finally:
-        ser.close()
+        if ser: ser.close()
 
-    # Save raw calibration data
+    # Save data
     for gesture, signals in all_data.items():
         for i, sig in enumerate(signals):
             fname = os.path.join(output_dir, f"{gesture}_rep{i}.npy")
             np.save(fname, sig)
     
-    print(f"\nRaw data saved to {output_dir}/")
     return all_data
 
 
@@ -166,7 +171,7 @@ def extract_calibration_features(all_data: dict, window_size: int = 30,
     """
     Extract features from calibration recordings.
     
-    Uses smaller windows (30 samples at 150Hz ≈ 200ms) matching the live
+    Uses smaller windows (30 samples at 100Hz ≈ 300ms) matching the live
     inference window size.
 
     Args:
@@ -190,7 +195,7 @@ def extract_calibration_features(all_data: dict, window_size: int = 30,
         for signal in signals:
             for start in range(0, len(signal) - window_size + 1, step_size):
                 window = signal[start:start + window_size]
-                feats = extract_features(window, sample_rate=150.0)
+                feats = extract_features(window, sample_rate=100.0)
                 all_features.append(feats)
                 all_labels.append(label)
 

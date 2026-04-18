@@ -43,7 +43,7 @@ NUS_RX_CHAR_UUID    = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  # laptop → ESP32
 HAND_CMD_HEADER     = 0xA5
 SERIAL_BAUD         = 115200
 SERVO_COUNT         = 6
-EMG_CHANNEL_COUNT   = 4
+EMG_CHANNEL_COUNT   = 2
 
 # HandCommand struct: header(1) + angles(6) + emg_raw(4*2) + checksum(1) = 16 bytes
 HAND_CMD_SIZE       = 1 + SERVO_COUNT + (EMG_CHANNEL_COUNT * 2) + 1
